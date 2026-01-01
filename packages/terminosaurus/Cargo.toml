@@ -1,0 +1,16 @@
+[package]
+name = "terminosaurus"
+version.workspace = true
+edition.workspace = true
+description = "A terminal UI framework for Rust"
+license = "MIT"
+repository = "https://github.com/arcanis/terminosaurus-rs"
+
+[dependencies]
+crossterm = { workspace = true }
+taffy = { workspace = true }
+monospace-layout = { path = "../monospace-layout" }
+unicode-segmentation = { workspace = true }
+phf = { workspace = true }
+regex-lite = "0.1"
+

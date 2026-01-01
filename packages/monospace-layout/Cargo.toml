@@ -1,0 +1,12 @@
+[package]
+name = "monospace-layout"
+version.workspace = true
+edition.workspace = true
+description = "A monospace text layout engine with soft-wrap, whitespace collapsing, and text justification support"
+license = "MIT"
+
+[dependencies]
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+
