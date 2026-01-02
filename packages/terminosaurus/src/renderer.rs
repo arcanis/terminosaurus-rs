@@ -841,10 +841,7 @@ impl Renderer for TerminalRenderer {
                 text_settings: TextLayoutSettings::default(),
                 children: Vec::new(),
                 parent: None,
-                scroll_offset: (
-                    props.scroll_x.unwrap_or(0.0),
-                    props.scroll_y.unwrap_or(0.0),
-                ),
+                scroll_offset: (0.0, 0.0),
             },
         );
 
@@ -856,15 +853,6 @@ impl Renderer for TerminalRenderer {
         if let Some(node) = self.nodes.get_mut(&node_id) {
             let taffy_style = style_to_taffy(&props.style);
             self.taffy.set_style(node.taffy_id, taffy_style).unwrap();
-            
-            // Update scroll offset if provided in props
-            if let Some(scroll_x) = props.scroll_x {
-                node.scroll_offset.0 = scroll_x;
-            }
-            if let Some(scroll_y) = props.scroll_y {
-                node.scroll_offset.1 = scroll_y;
-            }
-            
             node.props = Some(props.clone());
             self.layout_dirty = true;
         }

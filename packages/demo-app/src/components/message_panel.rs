@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use simili_react::{
-    use_effect, use_sync_state, AlignSelf, BorderStyle, Color, DivProps, Edges, FlexDirection,
+    AlignSelf, BorderStyle, Color, DivProps, Edges, FlexDirection,
     Length, Overflow, Position, RenderChar, RenderFn, Style, VChild, VNode, div, text,
 };
 use simili_redux::use_selector;
@@ -12,50 +12,22 @@ use crate::store::{Action, AppState, Message};
 
 /// Message panel showing chat messages with virtualized rendering.
 pub fn message_panel(_props: &()) -> VNode {
-    let messages = use_selector::<AppState, Action, _, _>(|state| state.messages.clone());
-    let selected_channel = use_selector::<AppState, Action, _, _>(|state| {
-        state.channels.get(state.selected_channel)
-            .map(|c| c.name.clone())
-            .unwrap_or_default()
-    });
+    let messages
+        = use_selector::<AppState, Action, _, _>(|state| state.messages.clone());
 
-    // Track scroll position and message count for auto-scroll
-    let scroll_y = use_sync_state(|| 0.0f32);
-    let prev_message_count = use_sync_state(|| messages.len());
-    let message_count = messages.len();
+    let selected_channel
+        = use_selector::<AppState, Action, _, _>(|state| {
+            state.channels.get(state.selected_channel)
+                .map(|c| c.name.clone())
+                .unwrap_or_default()
+        });
 
-    // Auto-scroll to bottom when new messages arrive if we were already at bottom
-    use_effect(
-        {
-            let scroll_y = scroll_y.clone();
-            let prev_message_count = prev_message_count.clone();
-            let current_count = message_count;
-            
-            move |_cancellation| async move {
-                let prev_count = prev_message_count.get();
-                let current_scroll = scroll_y.get();
-                
-                if current_count > prev_count {
-                    // Check if we were at bottom (within 10 rows of the previous max)
-                    // We estimate max scroll as prev_count - 1 (assuming visible height ~1)
-                    let estimated_max_scroll = (prev_count as f32 - 1.0).max(0.0);
-                    let was_at_bottom = current_scroll >= (estimated_max_scroll - 10.0).max(0.0);
-                    
-                    if was_at_bottom {
-                        // Scroll to bottom: use a large value that will be clamped to actual max
-                        // The renderer will clamp this to content_height - visible_height
-                        scroll_y.set(current_count as f32 * 100.0);
-                    }
-                }
-                
-                prev_message_count.set(current_count);
-            }
-        },
-        (message_count,),
-    );
+    let message_count
+        = messages.len();
 
     // Create render function for virtualized message display
-    let render_fn = create_message_render_fn(messages);
+    let render_fn
+        = create_message_render_fn(messages);
 
     div(
         DivProps {
@@ -105,7 +77,6 @@ pub fn message_panel(_props: &()) -> VNode {
                                 overflow: Overflow::Scroll,
                                 ..Default::default()
                             },
-                            scroll_y: Some(scroll_y.get()),
                             ..Default::default()
                         },
                         vec![

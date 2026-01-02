@@ -570,10 +570,6 @@ pub struct DivProps {
     /// Custom render function for rendering content.
     /// Called with (row, column, count) to get characters for each slice of the content box.
     pub render_fn: Option<RenderFn>,
-    /// Scroll offset for scrollable elements (x, y).
-    /// When set, controls the scroll position of the element.
-    pub scroll_x: Option<f32>,
-    pub scroll_y: Option<f32>,
 }
 
 pub trait Renderer {
