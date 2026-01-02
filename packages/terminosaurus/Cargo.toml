@@ -2,15 +2,38 @@
 name = "terminosaurus"
 version.workspace = true
 edition.workspace = true
-description = "A terminal UI framework for Rust"
+description = "A terminal UI framework for Rust with Taffy-powered layout"
 license = "MIT"
 repository = "https://github.com/arcanis/terminosaurus-rs"
 
 [dependencies]
-crossterm = { workspace = true }
-taffy = { workspace = true }
+simili-react = { path = "../simili-react" }
 monospace-layout = { path = "../monospace-layout" }
-unicode-segmentation = { workspace = true }
-phf = { workspace = true }
-regex-lite = "0.1"
+crossterm = { workspace = true, features = ["event-stream"] }
+taffy = { workspace = true }
+tokio = { version = "1", features = ["sync"] }
+futures = "0.3"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+chrono = "0.4"
+
+[[example]]
+name = "button_click"
+path = "examples/button_click.rs"
+
+[[example]]
+name = "button_hover"
+path = "examples/button_hover.rs"
+
+[[example]]
+name = "clock"
+path = "examples/clock.rs"
+
+[[example]]
+name = "lorem_ipsum"
+path = "examples/lorem_ipsum.rs"
+
+[[example]]
+name = "gradient"
+path = "examples/gradient.rs"

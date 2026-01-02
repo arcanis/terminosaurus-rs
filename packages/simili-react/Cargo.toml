@@ -1,0 +1,22 @@
+[package]
+name = "simili-react"
+version.workspace = true
+edition.workspace = true
+description = "A terminal UI framework for Rust"
+license = "MIT"
+repository = "https://github.com/arcanis/terminosaurus-rs"
+
+[dependencies]
+crossterm = { workspace = true }
+taffy = { workspace = true }
+monospace-layout = { path = "../monospace-layout" }
+unicode-segmentation = { workspace = true }
+phf = { workspace = true }
+regex-lite = "0.1"
+pretty_assertions = "1.4.1"
+tokio = { version = "1", features = ["rt", "sync"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+

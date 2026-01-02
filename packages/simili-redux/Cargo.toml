@@ -1,0 +1,12 @@
+[package]
+name = "simili-redux"
+version.workspace = true
+edition.workspace = true
+description = "A Redux-like state management library for simili-react"
+license = "MIT"
+repository = "https://github.com/arcanis/terminosaurus-rs"
+
+[dependencies]
+simili-react = { path = "../simili-react" }
+tokio = { version = "1", features = ["sync"] }
+

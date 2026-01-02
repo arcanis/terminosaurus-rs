@@ -1,0 +1,18 @@
+[package]
+name = "demo-app"
+version.workspace = true
+edition.workspace = true
+description = "Demo application showcasing terminosaurus"
+license = "MIT"
+
+[[bin]]
+name = "demo-app"
+path = "src/main.rs"
+
+[dependencies]
+terminosaurus = { path = "../terminosaurus" }
+simili-react = { path = "../simili-react" }
+simili-redux = { path = "../simili-redux" }
+chrono = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
+
