@@ -22,6 +22,16 @@ thread_local! {
     /// Stack of context values, keyed by TypeId.
     /// Each context type has its own stack, allowing nested providers to shadow outer ones.
     static CONTEXT_STACK: RefCell<HashMap<TypeId, Vec<Rc<dyn Any>>>> = RefCell::new(HashMap::new());
+
+    /// Pending layout effects to be executed after layout computation.
+    /// Each entry is a (NodeRef, callback) pair.
+    static PENDING_LAYOUT_EFFECTS: RefCell<Vec<PendingLayoutEffect>> = RefCell::new(Vec::new());
+}
+
+/// A pending layout effect waiting to be executed after layout.
+struct PendingLayoutEffect {
+    node_ref: NodeRef,
+    callback: Box<dyn FnOnce(&LayoutInfo)>,
 }
 
 /// Pushes a context value onto the stack for a given type.
@@ -117,37 +127,86 @@ pub struct ContextProvider {
 }
 
 // ============================================================================
-// Renderer Trait
+// Event Types
 // ============================================================================
 
-/// A wrapper for callback functions that can be passed to elements.
-/// Callbacks are compared by Rc pointer identity.
-#[derive(Clone)]
-pub struct Callback(Rc<dyn Fn()>);
+/// Key code for keyboard events.
+/// Re-exports crossterm's KeyCode for compatibility.
+pub use crossterm::event::KeyCode;
+pub use crossterm::event::KeyModifiers;
+pub use crossterm::event::MouseButton;
 
-impl Callback {
-    pub fn new(f: impl Fn() + 'static) -> Self {
-        Self(Rc::new(f))
-    }
+/// Keyboard event containing the key code and modifiers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
 
-    pub fn call(&self) {
-        (self.0)()
+impl KeyEvent {
+    pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+        Self { code, modifiers }
     }
 }
 
-impl std::fmt::Debug for Callback {
+/// Mouse event containing position and button information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MouseEvent {
+    pub x: u16,
+    pub y: u16,
+    pub button: MouseButton,
+    pub modifiers: KeyModifiers,
+}
+
+impl MouseEvent {
+    pub fn new(x: u16, y: u16, button: MouseButton, modifiers: KeyModifiers) -> Self {
+        Self { x, y, button, modifiers }
+    }
+}
+
+// ============================================================================
+// Callback Type
+// ============================================================================
+
+/// A generic wrapper for callback functions that can be passed to elements.
+///
+/// The type parameter `T` specifies the argument type passed to the callback:
+/// - `Callback<()>` - callback with no arguments (e.g., on_click, on_focus)
+/// - `Callback<KeyEvent>` - callback receiving keyboard events (e.g., on_keydown)
+/// - `Callback<MouseEvent>` - callback receiving mouse events
+///
+/// Callbacks are compared by Rc pointer identity.
+pub struct Callback<T = ()>(Rc<dyn Fn(&T)>);
+
+impl<T> Clone for Callback<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> Callback<T> {
+    pub fn new(f: impl Fn(&T) + 'static) -> Self {
+        Self(Rc::new(f))
+    }
+
+    pub fn call(&self, arg: &T) {
+        (self.0)(arg)
+    }
+}
+
+impl<T> std::fmt::Debug for Callback<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Callback(...)")
     }
 }
 
-impl PartialEq for Callback {
+impl<T> PartialEq for Callback<T> {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl Eq for Callback {}
+impl<T> Eq for Callback<T> {}
 
 /// A single character with optional foreground and background colors.
 #[derive(Clone, Debug, Default)]
@@ -278,8 +337,12 @@ pub enum Position {
 /// Display type for an element.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Display {
+    /// Block layout - children are laid out vertically, each taking full width.
     #[default]
+    Block,
+    /// Flexbox layout - children are laid out according to flex properties.
     Flex,
+    /// Element is not rendered.
     None,
 }
 
@@ -564,12 +627,36 @@ pub struct DivProps {
     pub id: Option<String>,
     pub class: Option<String>,
     pub style: Style,
-    pub on_click: Option<Callback>,
-    pub on_mouse_enter: Option<Callback>,
-    pub on_mouse_leave: Option<Callback>,
+    /// Callback when the element is clicked.
+    pub on_click: Option<Callback<MouseEvent>>,
+    /// Callback when the mouse enters the element.
+    pub on_mouse_enter: Option<Callback<MouseEvent>>,
+    /// Callback when the mouse leaves the element.
+    pub on_mouse_leave: Option<Callback<MouseEvent>>,
     /// Custom render function for rendering content.
     /// Called with (row, column, count) to get characters for each slice of the content box.
     pub render_fn: Option<RenderFn>,
+    /// Tab index for focus ordering. Elements with tab_index can receive keyboard focus.
+    /// Lower values are focused first. Elements with the same tab_index are focused
+    /// in document order.
+    pub tab_index: Option<i32>,
+    /// Callback for key down events when this element is focused.
+    /// Receives the KeyEvent as a parameter.
+    pub on_keydown: Option<Callback<KeyEvent>>,
+    /// Callback for key up events when this element is focused.
+    /// Receives the KeyEvent as a parameter.
+    pub on_keyup: Option<Callback<KeyEvent>>,
+    /// Callback when this element gains focus.
+    pub on_focus: Option<Callback>,
+    /// Callback when this element loses focus.
+    pub on_blur: Option<Callback>,
+    /// Reference to this node for accessing layout information.
+    /// The renderer will populate this ref with layout info after layout computation.
+    pub node_ref: Option<NodeRef>,
+    /// Cursor offset within the text content of this node.
+    /// Used for text input components to track cursor position.
+    /// The renderer will use this to compute cursor x/y position.
+    pub cursor_offset: Option<usize>,
 }
 
 pub trait Renderer {
@@ -841,6 +928,217 @@ pub fn use_sync_state<T: Clone + Send + 'static>(initial: impl FnOnce() -> T) ->
     })
 }
 
+// ============================================================================
+// Node References and Layout Info
+// ============================================================================
+
+/// Information about a single line of text in a TextLayout.
+#[derive(Clone, Debug, Default)]
+pub struct TextLineInfo {
+    /// The text content of this line.
+    pub text: String,
+    /// The character offset where this line starts in the source text.
+    pub start_offset: usize,
+    /// The character offset where this line ends in the source text (exclusive).
+    pub end_offset: usize,
+}
+
+/// Information about the text layout of a node.
+/// Used to convert between cursor offset and (x, y) position.
+#[derive(Clone, Debug, Default)]
+pub struct TextLayoutInfo {
+    /// The lines of text after layout.
+    pub lines: Vec<TextLineInfo>,
+    /// Total number of columns (width of widest line).
+    pub column_count: usize,
+    /// Total number of rows (lines).
+    pub row_count: usize,
+}
+
+impl TextLayoutInfo {
+    /// Converts a cursor offset to (x, y) position.
+    /// Returns (column, row) where the cursor should be displayed.
+    pub fn offset_to_position(&self, offset: usize) -> (usize, usize) {
+        for (row, line) in self.lines.iter().enumerate() {
+            // Check if offset falls within this line (inclusive of end for cursor positioning)
+            if offset >= line.start_offset && offset <= line.end_offset {
+                let col = offset - line.start_offset;
+                return (col, row);
+            }
+            // Check if offset is in the gap between this line and next (e.g., on a newline)
+            // In this case, position cursor at end of current line
+            if row + 1 < self.lines.len() {
+                let next_line = &self.lines[row + 1];
+                if offset > line.end_offset && offset < next_line.start_offset {
+                    let col = line.end_offset - line.start_offset;
+                    return (col, row);
+                }
+            }
+        }
+
+        // Offset is past the end, return end of last line
+        if let Some(last_line) = self.lines.last() {
+            let col = last_line.end_offset - last_line.start_offset;
+            (col, self.lines.len().saturating_sub(1))
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// Converts an (x, y) position to cursor offset.
+    /// Clamps the position to valid bounds.
+    pub fn position_to_offset(&self, x: usize, y: usize) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+
+        // Clamp row to valid range
+        let row = y.min(self.lines.len().saturating_sub(1));
+        let line = &self.lines[row];
+
+        // Clamp column to line length
+        let line_len = line.end_offset - line.start_offset;
+        let col = x.min(line_len);
+
+        line.start_offset + col
+    }
+}
+
+/// Layout information for a node.
+#[derive(Clone, Debug, Default)]
+pub struct LayoutInfo {
+    /// X position of the node.
+    pub x: f32,
+    /// Y position of the node.
+    pub y: f32,
+    /// Width of the node.
+    pub width: f32,
+    /// Height of the node.
+    pub height: f32,
+    /// Text layout information (only present for nodes with text content).
+    pub text_layout: Option<TextLayoutInfo>,
+}
+
+/// Inner data for a NodeRef, shared between clones.
+#[derive(Default)]
+struct NodeRefInner {
+    /// The node ID assigned by the renderer.
+    node_id: Option<usize>,
+    /// Layout information, populated after layout computation.
+    layout_info: Option<LayoutInfo>,
+}
+
+/// A reference to a DOM node, providing access to layout information.
+///
+/// Create with `use_node_ref()` and pass to a div via the `node_ref` prop.
+/// After layout is computed, the ref will contain layout information
+/// that can be queried during event handlers.
+#[derive(Clone, Default)]
+pub struct NodeRef {
+    inner: Rc<RefCell<NodeRefInner>>,
+}
+
+impl NodeRef {
+    /// Creates a new NodeRef.
+    pub fn new() -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(NodeRefInner::default())),
+        }
+    }
+
+    /// Gets the node ID (set by the renderer).
+    pub fn node_id(&self) -> Option<usize> {
+        self.inner.borrow().node_id
+    }
+
+    /// Sets the node ID (called by the renderer).
+    pub fn set_node_id(&self, id: usize) {
+        self.inner.borrow_mut().node_id = Some(id);
+    }
+
+    /// Gets a clone of the layout information.
+    pub fn layout_info(&self) -> Option<LayoutInfo> {
+        self.inner.borrow().layout_info.clone()
+    }
+
+    /// Sets the layout information (called by the renderer after layout).
+    pub fn set_layout_info(&self, info: LayoutInfo) {
+        self.inner.borrow_mut().layout_info = Some(info);
+    }
+
+    /// Gets the text layout info, if available.
+    pub fn text_layout(&self) -> Option<TextLayoutInfo> {
+        self.inner.borrow().layout_info.as_ref()?.text_layout.clone()
+    }
+}
+
+impl std::fmt::Debug for NodeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inner = self.inner.borrow();
+        f.debug_struct("NodeRef")
+            .field("node_id", &inner.node_id)
+            .field("has_layout", &inner.layout_info.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+struct NodeRefHook {
+    node_ref: NodeRef,
+}
+
+/// Creates a node reference that can be attached to a div to access its layout information.
+///
+/// # Example
+/// ```ignore
+/// let node_ref = use_node_ref();
+///
+/// // In keydown handler, can query layout:
+/// let on_keydown = Callback::new(move |event: &KeyEvent| {
+///     if let Some(text_layout) = node_ref.text_layout() {
+///         let (x, y) = text_layout.offset_to_position(cursor_offset);
+///         // Use position for up/down navigation
+///     }
+/// });
+///
+/// div(DivProps {
+///     node_ref: Some(node_ref),
+///     on_keydown: Some(on_keydown),
+///     ..Default::default()
+/// }, children)
+/// ```
+pub fn use_node_ref() -> NodeRef {
+    RENDER_CONTEXT.with(|ctx| {
+        let mut ctx_ref = ctx.borrow_mut();
+        let ctx = ctx_ref
+            .as_mut()
+            .expect("use_node_ref must be called during render");
+
+        let hook_index = ctx.hook_index;
+        ctx.hook_index += 1;
+
+        let mut hooks = ctx.hooks.borrow_mut();
+
+        // Initialize or retrieve existing ref
+        if hook_index >= hooks.len() {
+            hooks.push(Box::new(NodeRefHook {
+                node_ref: NodeRef::new(),
+            }));
+        }
+
+        let hook = hooks[hook_index]
+            .downcast_ref::<NodeRefHook>()
+            .expect("Hook type mismatch - hooks must be called in the same order");
+
+        hook.node_ref.clone()
+    })
+}
+
 pub fn use_state<T: Clone + 'static>(initial: impl FnOnce() -> T) -> State<T> {
     RENDER_CONTEXT.with(|ctx| {
         let mut ctx_ref = ctx.borrow_mut();
@@ -890,8 +1188,8 @@ pub fn use_state<T: Clone + 'static>(initial: impl FnOnce() -> T) -> State<T> {
     })
 }
 
-struct CallbackHook<D> {
-    callback: Callback,
+struct CallbackHook<T, D> {
+    callback: Callback<T>,
     deps: D,
 }
 
@@ -1013,21 +1311,24 @@ where
 /// Returns a memoized callback that remains stable across re-renders.
 /// The callback is recreated only when the dependencies change.
 ///
+/// This hook is generic over the callback argument type, so it works with
+/// any callback type: `Callback<()>`, `Callback<MouseEvent>`, `Callback<KeyEvent>`, etc.
+///
 /// # Example
 /// ```ignore
 /// let count = use_state(|| 0);
 /// let on_click = use_callback(
 ///     {
 ///         let count = count.clone();
-///         move || count.update(|n| n + 1)
+///         move |_: &MouseEvent| count.update(|n| n + 1)
 ///     },
 ///     count.get(), // dependency - callback recreated when count changes
 /// );
 /// ```
-pub fn use_callback<D: PartialEq + Clone + 'static>(
-    f: impl Fn() + 'static,
+pub fn use_callback<T: 'static, D: PartialEq + Clone + 'static>(
+    f: impl Fn(&T) + 'static,
     deps: D,
-) -> Callback {
+) -> Callback<T> {
     RENDER_CONTEXT.with(|ctx| {
         let mut ctx_ref = ctx.borrow_mut();
         let ctx = ctx_ref
@@ -1046,14 +1347,14 @@ pub fn use_callback<D: PartialEq + Clone + 'static>(
                 deps,
             }));
             let hook = hooks[hook_index]
-                .downcast_ref::<CallbackHook<D>>()
+                .downcast_ref::<CallbackHook<T, D>>()
                 .expect("Hook type mismatch");
             return hook.callback.clone();
         }
 
         // Check if dependencies changed
         let hook = hooks[hook_index]
-            .downcast_mut::<CallbackHook<D>>()
+            .downcast_mut::<CallbackHook<T, D>>()
             .expect("Hook type mismatch - hooks must be called in the same order");
 
         if hook.deps != deps {
@@ -1064,6 +1365,111 @@ pub fn use_callback<D: PartialEq + Clone + 'static>(
 
         hook.callback.clone()
     })
+}
+
+// ============================================================================
+// Layout Effects
+// ============================================================================
+
+struct LayoutEffectHook<D> {
+    deps: D,
+}
+
+/// Registers a layout effect that will be called after layout computation.
+///
+/// Unlike `use_effect`, layout effects run synchronously after layout is computed
+/// but before rendering to the terminal. This is useful for reading layout information
+/// and making updates based on it (like cursor positioning in text inputs).
+///
+/// The callback receives a reference to the node's `LayoutInfo` after layout.
+/// If the callback updates state, it will trigger a re-render and layout effects
+/// will run again until the render is stable.
+///
+/// # Example
+/// ```ignore
+/// let cursor_pos = use_state(|| (0, 0));
+/// let node_ref = use_node_ref();
+///
+/// use_layout_effect(
+///     node_ref.clone(),
+///     {
+///         let cursor_pos = cursor_pos.clone();
+///         move |layout: &LayoutInfo| {
+///             if let Some(text_layout) = &layout.text_layout {
+///                 let pos = text_layout.offset_to_position(cursor_offset);
+///                 cursor_pos.set(pos);
+///             }
+///         }
+///     },
+///     cursor_offset, // dependency - effect runs when this changes
+/// );
+/// ```
+pub fn use_layout_effect<F, D>(node_ref: NodeRef, callback: F, deps: D)
+where
+    F: FnOnce(&LayoutInfo) + 'static,
+    D: PartialEq + Clone + 'static,
+{
+    RENDER_CONTEXT.with(|ctx| {
+        let mut ctx_ref = ctx.borrow_mut();
+        let ctx = ctx_ref
+            .as_mut()
+            .expect("use_layout_effect must be called during render");
+
+        let hook_index = ctx.hook_index;
+        ctx.hook_index += 1;
+
+        let mut hooks = ctx.hooks.borrow_mut();
+
+        // Initialize hook on first render
+        if hook_index >= hooks.len() {
+            hooks.push(Box::new(LayoutEffectHook { deps: deps.clone() }));
+        }
+
+        let hook = hooks[hook_index]
+            .downcast_mut::<LayoutEffectHook<D>>()
+            .expect("Hook type mismatch - hooks must be called in the same order");
+
+        // Run effect if first render or deps changed
+        let should_run = hook.deps != deps;
+        hook.deps = deps;
+
+        // Always register the effect on first render, or if deps changed
+        if should_run || hook_index >= hooks.len() - 1 {
+            // Register this layout effect to be called after layout
+            PENDING_LAYOUT_EFFECTS.with(|effects| {
+                effects.borrow_mut().push(PendingLayoutEffect {
+                    node_ref,
+                    callback: Box::new(callback),
+                });
+            });
+        }
+    });
+}
+
+/// Runs all pending layout effects with their layout info.
+/// Returns true if any effects were run (and might have updated state).
+pub fn run_pending_layout_effects() -> bool {
+    let effects: Vec<PendingLayoutEffect> = PENDING_LAYOUT_EFFECTS.with(|effects| {
+        effects.borrow_mut().drain(..).collect()
+    });
+
+    let had_effects = !effects.is_empty();
+
+    for effect in effects {
+        if let Some(layout_info) = effect.node_ref.layout_info() {
+            (effect.callback)(&layout_info);
+        }
+    }
+
+    had_effects
+}
+
+/// Clears all pending layout effects without running them.
+/// Used when a render cycle is aborted or reset.
+pub fn clear_pending_layout_effects() {
+    PENDING_LAYOUT_EFFECTS.with(|effects| {
+        effects.borrow_mut().clear();
+    });
 }
 
 // ============================================================================

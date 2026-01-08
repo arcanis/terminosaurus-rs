@@ -1,7 +1,8 @@
 //! Input area component with placeholder and submit button.
 
 use simili_react::{
-    BackgroundClip, BorderStyle, Color, DivProps, FlexDirection, Length, Style, VChild, VNode, div, text, use_callback, use_state
+    BackgroundClip, BorderStyle, Callback, Color, DivProps, FlexDirection, Length, MouseEvent,
+    Style, VChild, VNode, div, text, use_state,
 };
 use simili_redux::use_dispatch;
 
@@ -12,29 +13,26 @@ pub fn input_area(_props: &()) -> VNode {
     let dispatch = use_dispatch::<AppState, Action>();
     let button_hovered = use_state(|| false);
 
-    let on_send = use_callback(
-        {
-            let dispatch = dispatch.clone();
-            move || dispatch(Action::SendMessage)
-        },
-        (),
-    );
+    let on_send = {
+        let dispatch = dispatch.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            dispatch(Action::SendMessage)
+        })
+    };
 
-    let on_enter = use_callback(
-        {
-            let button_hovered = button_hovered.clone();
-            move || button_hovered.set(true)
-        },
-        (),
-    );
+    let on_enter = {
+        let button_hovered = button_hovered.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            button_hovered.set(true)
+        })
+    };
 
-    let on_leave = use_callback(
-        {
-            let button_hovered = button_hovered.clone();
-            move || button_hovered.set(false)
-        },
-        (),
-    );
+    let on_leave = {
+        let button_hovered = button_hovered.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            button_hovered.set(false)
+        })
+    };
 
     div(
         DivProps {
@@ -78,10 +76,10 @@ pub fn input_area(_props: &()) -> VNode {
 
 /// Send button component.
 fn send_button(
-    on_click: simili_react::Callback,
+    on_click: Callback<MouseEvent>,
     is_hovered: bool,
-    on_mouse_enter: simili_react::Callback,
-    on_mouse_leave: simili_react::Callback,
+    on_mouse_enter: Callback<MouseEvent>,
+    on_mouse_leave: Callback<MouseEvent>,
 ) -> VNode {
     let bg_color = if is_hovered {
         Color::hex(0x00cc6a) // Brighter green on hover
@@ -116,4 +114,3 @@ fn send_button(
         vec![VChild::new(text(" Send "))],
     )
 }
-

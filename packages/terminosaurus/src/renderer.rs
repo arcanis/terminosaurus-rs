@@ -13,9 +13,10 @@ use crossterm::{
 use futures::StreamExt;
 use monospace_layout::TextLayout;
 use simili_react::{
-    AlignItems, AlignSelf, App, BackgroundClip, Callback, Color, Display, DivProps, Edges,
-    FlexDirection, JustifyContent, Length, Overflow, OverflowWrap, Position, Renderer, Style,
-    TextAlign, VNode, WhiteSpace,
+    run_pending_layout_effects, AlignItems, AlignSelf, App, BackgroundClip, Callback, Color,
+    Display, DivProps, Edges, FlexDirection, JustifyContent, KeyEvent, LayoutInfo, Length,
+    MouseButton, MouseEvent, Overflow, OverflowWrap, Position, Renderer, Style, TextAlign,
+    TextLayoutInfo, TextLineInfo, VNode, WhiteSpace,
 };
 use taffy::{prelude::*, TaffyTree};
 
@@ -98,6 +99,7 @@ fn style_to_taffy(style: &Style) -> taffy::Style {
 
     taffy::Style {
         display: match style.display {
+            Display::Block => taffy::Display::Block,
             Display::Flex => taffy::Display::Flex,
             Display::None => taffy::Display::None,
         },
@@ -197,65 +199,70 @@ fn add_length_px(lp: LengthPercentage, px: f32) -> LengthPercentage {
 }
 
 /// Configures a TextLayout based on text layout settings.
-fn configure_text_layout(text_layout: &mut TextLayout, settings: &TextLayoutSettings) {
+/// Returns `true` if any setting changed that requires a relayout.
+fn configure_text_layout(text_layout: &mut TextLayout, settings: &TextLayoutSettings) -> bool {
+    let mut needs_relayout = false;
+
     // Configure based on white-space property
     match settings.white_space {
         WhiteSpace::Normal => {
-            text_layout.set_soft_wrap(true);
-            text_layout.set_collapse_whitespaces(true);
-            text_layout.set_demote_newlines(false);
-            text_layout.set_preserve_leading_spaces(false);
-            text_layout.set_preserve_trailing_spaces(false);
+            needs_relayout |= text_layout.set_soft_wrap(true);
+            needs_relayout |= text_layout.set_collapse_whitespaces(true);
+            needs_relayout |= text_layout.set_demote_newlines(false);
+            needs_relayout |= text_layout.set_preserve_leading_spaces(false);
+            needs_relayout |= text_layout.set_preserve_trailing_spaces(false);
         }
         WhiteSpace::Pre => {
-            text_layout.set_soft_wrap(false);
-            text_layout.set_collapse_whitespaces(false);
-            text_layout.set_demote_newlines(false);
-            text_layout.set_preserve_leading_spaces(true);
-            text_layout.set_preserve_trailing_spaces(true);
+            needs_relayout |= text_layout.set_soft_wrap(false);
+            needs_relayout |= text_layout.set_collapse_whitespaces(false);
+            needs_relayout |= text_layout.set_demote_newlines(false);
+            needs_relayout |= text_layout.set_preserve_leading_spaces(true);
+            needs_relayout |= text_layout.set_preserve_trailing_spaces(true);
         }
         WhiteSpace::PreWrap => {
-            text_layout.set_soft_wrap(true);
-            text_layout.set_collapse_whitespaces(false);
-            text_layout.set_demote_newlines(false);
-            text_layout.set_preserve_leading_spaces(true);
-            text_layout.set_preserve_trailing_spaces(true);
+            needs_relayout |= text_layout.set_soft_wrap(true);
+            needs_relayout |= text_layout.set_collapse_whitespaces(false);
+            needs_relayout |= text_layout.set_demote_newlines(false);
+            needs_relayout |= text_layout.set_preserve_leading_spaces(true);
+            needs_relayout |= text_layout.set_preserve_trailing_spaces(true);
         }
         WhiteSpace::NoWrap => {
-            text_layout.set_soft_wrap(false);
-            text_layout.set_collapse_whitespaces(true);
-            text_layout.set_demote_newlines(true);
-            text_layout.set_preserve_leading_spaces(false);
-            text_layout.set_preserve_trailing_spaces(false);
+            needs_relayout |= text_layout.set_soft_wrap(false);
+            needs_relayout |= text_layout.set_collapse_whitespaces(true);
+            needs_relayout |= text_layout.set_demote_newlines(true);
+            needs_relayout |= text_layout.set_preserve_leading_spaces(false);
+            needs_relayout |= text_layout.set_preserve_trailing_spaces(false);
         }
         WhiteSpace::PreLine => {
-            text_layout.set_soft_wrap(true);
-            text_layout.set_collapse_whitespaces(true);
-            text_layout.set_demote_newlines(false);
-            text_layout.set_preserve_leading_spaces(false);
-            text_layout.set_preserve_trailing_spaces(false);
+            needs_relayout |= text_layout.set_soft_wrap(true);
+            needs_relayout |= text_layout.set_collapse_whitespaces(true);
+            needs_relayout |= text_layout.set_demote_newlines(false);
+            needs_relayout |= text_layout.set_preserve_leading_spaces(false);
+            needs_relayout |= text_layout.set_preserve_trailing_spaces(false);
         }
     }
 
     // Configure word breaking based on overflow-wrap
     match settings.overflow_wrap {
         OverflowWrap::Normal => {
-            text_layout.set_allow_word_breaks(false);
+            needs_relayout |= text_layout.set_allow_word_breaks(false);
         }
         OverflowWrap::BreakWord => {
-            text_layout.set_allow_word_breaks(true);
+            needs_relayout |= text_layout.set_allow_word_breaks(true);
         }
     }
 
     // Configure text alignment
     match settings.text_align {
         TextAlign::Justify => {
-            text_layout.set_justify_text(true);
+            needs_relayout |= text_layout.set_justify_text(true);
         }
         _ => {
-            text_layout.set_justify_text(false);
+            needs_relayout |= text_layout.set_justify_text(false);
         }
     }
+
+    needs_relayout
 }
 
 // ============================================================================
@@ -288,6 +295,8 @@ pub struct TerminalNode {
     parent: Option<usize>,
     /// Current scroll position (horizontal, vertical).
     scroll_offset: (f32, f32),
+    /// Cursor offset within text content (for focusable text nodes).
+    cursor_offset: Option<usize>,
 }
 
 /// Layout result for a node.
@@ -366,6 +375,13 @@ pub struct TerminalRenderer {
     /// Set of node IDs currently under the mouse cursor.
     /// Used to detect mouse enter/leave events.
     hovered_nodes: HashSet<usize>,
+    /// Currently focused node ID (if any).
+    focused_node: Option<usize>,
+    /// List of focusable node IDs, sorted by (tab_index, document_order).
+    /// Updated when nodes are added, removed, or their tab_index changes.
+    focus_list: Vec<usize>,
+    /// Whether the focus list needs to be rebuilt.
+    focus_list_dirty: bool,
 }
 
 impl TerminalRenderer {
@@ -403,6 +419,7 @@ impl TerminalRenderer {
                 children: Vec::new(),
                 parent: None,
                 scroll_offset: (0.0, 0.0),
+                cursor_offset: None,
             },
         );
 
@@ -418,6 +435,9 @@ impl TerminalRenderer {
             layout_dirty: true,
             layout_cache: HashMap::new(),
             hovered_nodes: HashSet::new(),
+            focused_node: None,
+            focus_list: Vec::new(),
+            focus_list_dirty: true,
         }
     }
 
@@ -434,6 +454,9 @@ impl TerminalRenderer {
         if !self.layout_dirty {
             return;
         }
+
+        // Update text settings for all text nodes from their parent's current styles
+        self.update_text_settings();
 
         let root_node = self.nodes.get(&self.root_id).unwrap();
         let available = Size {
@@ -476,7 +499,7 @@ impl TerminalRenderer {
 
                     // Configure text layout based on settings
                     let settings = &node.text_settings;
-                    configure_text_layout(text_layout, settings);
+                    let mut needs_relayout = configure_text_layout(text_layout, settings);
 
                     // Determine available width for wrapping
                     let available_width = match available_space.width {
@@ -486,7 +509,7 @@ impl TerminalRenderer {
                     };
 
                     // Set columns for text layout
-                    let needs_relayout = text_layout.set_columns(available_width);
+                    needs_relayout |= text_layout.set_columns(available_width);
                     if needs_relayout {
                         text_layout.apply_configuration();
                     }
@@ -504,22 +527,41 @@ impl TerminalRenderer {
         self.layout_cache.clear();
         let _ = self.cache_layout_recursive(self.root_id, 0.0, 0.0);
 
+        // Populate NodeRefs with layout information
+        self.populate_node_refs();
+
         self.layout_dirty = false;
     }
 
     fn cache_layout_recursive(&mut self, node_id: usize, parent_x: f32, parent_y: f32) -> (f32, f32) {
-        let node = self.nodes.get(&node_id).unwrap();
-        let taffy_layout = self.taffy.layout(node.taffy_id).unwrap();
-
-        // Copy values we need from borrows before recursing
-        let scroll_offset = node.scroll_offset;
-        let children: Vec<usize> = node.children.clone();
+        // First, get the taffy layout to know the final width
+        let taffy_id = self.nodes.get(&node_id).unwrap().taffy_id;
+        let taffy_layout = self.taffy.layout(taffy_id).unwrap();
         let taffy_x = taffy_layout.location.x;
         let taffy_y = taffy_layout.location.y;
         let taffy_width = taffy_layout.size.width;
         let taffy_height = taffy_layout.size.height;
 
-        // For text nodes, get the intrinsic size from TextLayout (not constrained by parent)
+        // For text nodes, re-configure the TextLayout with the final width from Taffy
+        // This ensures the text is laid out correctly for the actual assigned width
+        let node = self.nodes.get_mut(&node_id).unwrap();
+        if let Some(ref mut text_layout) = node.text_layout {
+            let final_width = taffy_width as usize;
+            let mut needs_relayout = configure_text_layout(text_layout, &node.text_settings);
+            needs_relayout |= text_layout.set_columns(final_width);
+            if needs_relayout {
+                text_layout.apply_configuration();
+            }
+        }
+
+        // Now get immutable reference to read values
+        let node = self.nodes.get(&node_id).unwrap();
+
+        // Copy values we need from borrows before recursing
+        let scroll_offset = node.scroll_offset;
+        let children: Vec<usize> = node.children.clone();
+
+        // For text nodes, get the intrinsic size from TextLayout (now properly configured)
         let (intrinsic_width, intrinsic_height) = if let Some(ref text_layout) = node.text_layout {
             (
                 text_layout.column_count() as f32,
@@ -621,15 +663,29 @@ impl TerminalRenderer {
 
     /// Triggers on_click for the node at the given position.
     /// Walks up the tree until it finds a node with an on_click handler.
-    pub fn dispatch_click(&self, x: f32, y: f32) -> bool {
+    /// Also sets focus to the first focusable element clicked.
+    pub fn dispatch_click(&mut self, event: &MouseEvent) -> bool {
+        let x = event.x as f32;
+        let y = event.y as f32;
+
+        // First pass: find the focusable element and click handler in the click path
         let mut current = self.hit_test(x, y);
+        let mut focus_target: Option<usize> = None;
+        let mut click_callback: Option<Callback<MouseEvent>> = None;
 
         while let Some(node_id) = current {
             if let Some(node) = self.nodes.get(&node_id) {
                 if let Some(props) = &node.props {
-                    if let Some(callback) = &props.on_click {
-                        callback.call();
-                        return true;
+                    // Record the first focusable element
+                    if focus_target.is_none() && props.tab_index.is_some() {
+                        focus_target = Some(node_id);
+                    }
+
+                    // Record the first click handler
+                    if click_callback.is_none() {
+                        if let Some(callback) = &props.on_click {
+                            click_callback = Some(callback.clone());
+                        }
                     }
                 }
                 current = node.parent;
@@ -638,12 +694,26 @@ impl TerminalRenderer {
             }
         }
 
+        // Set focus if we found a focusable element
+        if let Some(focus_id) = focus_target {
+            self.set_focus(Some(focus_id));
+        }
+
+        // Call the click handler if we found one
+        if let Some(callback) = click_callback {
+            callback.call(event);
+            return true;
+        }
+
         false
     }
 
     /// Updates hover state and dispatches mouse enter/leave events.
     /// Returns true if any callbacks were fired.
-    pub fn update_hover(&mut self, x: f32, y: f32) -> bool {
+    pub fn update_hover(&mut self, event: &MouseEvent) -> bool {
+        let x = event.x as f32;
+        let y = event.y as f32;
+
         // Collect all nodes under the mouse position (from deepest to root)
         let mut new_hovered: HashSet<usize> = HashSet::new();
         let mut current = self.hit_test(x, y);
@@ -672,7 +742,7 @@ impl TerminalRenderer {
             if let Some(node) = self.nodes.get(&node_id) {
                 if let Some(props) = &node.props {
                     if let Some(callback) = &props.on_mouse_leave {
-                        callback.call();
+                        callback.call(event);
                         fired = true;
                     }
                 }
@@ -684,7 +754,7 @@ impl TerminalRenderer {
             if let Some(node) = self.nodes.get(&node_id) {
                 if let Some(props) = &node.props {
                     if let Some(callback) = &props.on_mouse_enter {
-                        callback.call();
+                        callback.call(event);
                         fired = true;
                     }
                 }
@@ -702,11 +772,14 @@ impl TerminalRenderer {
     pub fn clear_hover(&mut self) -> bool {
         let mut fired = false;
 
+        // Create a synthetic mouse event for leave callbacks
+        let synthetic_event = MouseEvent::new(0, 0, MouseButton::Left, crossterm::event::KeyModifiers::NONE);
+
         for node_id in std::mem::take(&mut self.hovered_nodes) {
             if let Some(node) = self.nodes.get(&node_id) {
                 if let Some(props) = &node.props {
                     if let Some(callback) = &props.on_mouse_leave {
-                        callback.call();
+                        callback.call(&synthetic_event);
                         fired = true;
                     }
                 }
@@ -716,8 +789,8 @@ impl TerminalRenderer {
         fired
     }
 
-    /// Gets the callback for a node (if it has one).
-    pub fn get_callback(&self, node_id: usize) -> Option<Callback> {
+    /// Gets the click callback for a node (if it has one).
+    pub fn get_callback(&self, node_id: usize) -> Option<Callback<MouseEvent>> {
         self.nodes
             .get(&node_id)
             .and_then(|n| n.props.as_ref())
@@ -811,6 +884,310 @@ impl TerminalRenderer {
         }
     }
 
+    // ========================================================================
+    // Focus Management
+    // ========================================================================
+
+    /// Rebuilds the focus list by collecting all focusable nodes and sorting them
+    /// by (tab_index, document_order).
+    fn rebuild_focus_list(&mut self) {
+        if !self.focus_list_dirty {
+            return;
+        }
+
+        self.focus_list.clear();
+
+        // Collect focusable nodes with their tab_index and document order
+        let mut focusable: Vec<(usize, i32, usize)> = Vec::new(); // (node_id, tab_index, doc_order)
+        self.collect_focusable_nodes(self.root_id, &mut focusable, &mut 0);
+
+        // Sort by (tab_index, document_order)
+        focusable.sort_by(|a, b| {
+            a.1.cmp(&b.1).then(a.2.cmp(&b.2))
+        });
+
+        // Extract just the node IDs
+        self.focus_list = focusable.into_iter().map(|(id, _, _)| id).collect();
+        self.focus_list_dirty = false;
+    }
+
+    /// Recursively collects focusable nodes in document order.
+    fn collect_focusable_nodes(
+        &self,
+        node_id: usize,
+        result: &mut Vec<(usize, i32, usize)>,
+        doc_order: &mut usize,
+    ) {
+        let node = match self.nodes.get(&node_id) {
+            Some(n) => n,
+            None => return,
+        };
+
+        // Check if this node is focusable (has a tab_index)
+        if let Some(props) = &node.props {
+            if let Some(tab_index) = props.tab_index {
+                result.push((node_id, tab_index, *doc_order));
+            }
+        }
+
+        *doc_order += 1;
+
+        // Recurse into children
+        for &child_id in &node.children {
+            self.collect_focusable_nodes(child_id, result, doc_order);
+        }
+    }
+
+    /// Gets the currently focused node ID.
+    pub fn get_focused_node(&self) -> Option<usize> {
+        self.focused_node
+    }
+
+    /// Sets focus to a specific node.
+    /// Fires on_blur for the previously focused node and on_focus for the new node.
+    /// Returns true if focus changed.
+    pub fn set_focus(&mut self, node_id: Option<usize>) -> bool {
+        if self.focused_node == node_id {
+            return false;
+        }
+
+        // Fire on_blur for the old focused node
+        if let Some(old_id) = self.focused_node {
+            if let Some(node) = self.nodes.get(&old_id) {
+                if let Some(props) = &node.props {
+                    if let Some(callback) = &props.on_blur {
+                        callback.call(&());
+                    }
+                }
+            }
+        }
+
+        self.focused_node = node_id;
+
+        // Fire on_focus for the new focused node
+        if let Some(new_id) = node_id {
+            if let Some(node) = self.nodes.get(&new_id) {
+                if let Some(props) = &node.props {
+                    if let Some(callback) = &props.on_focus {
+                        callback.call(&());
+                    }
+                }
+            }
+        }
+
+        true
+    }
+
+    /// Focuses the next element in the focus list.
+    /// If no element is focused, focuses the first focusable element.
+    /// Returns true if focus changed.
+    pub fn focus_next(&mut self) -> bool {
+        self.rebuild_focus_list();
+
+        if self.focus_list.is_empty() {
+            return false;
+        }
+
+        let next_id = match self.focused_node {
+            None => self.focus_list.first().copied(),
+            Some(current) => {
+                let current_idx = self.focus_list.iter().position(|&id| id == current);
+                match current_idx {
+                    Some(idx) => {
+                        let next_idx = (idx + 1) % self.focus_list.len();
+                        Some(self.focus_list[next_idx])
+                    }
+                    None => self.focus_list.first().copied(),
+                }
+            }
+        };
+
+        self.set_focus(next_id)
+    }
+
+    /// Focuses the previous element in the focus list.
+    /// If no element is focused, focuses the last focusable element.
+    /// Returns true if focus changed.
+    pub fn focus_prev(&mut self) -> bool {
+        self.rebuild_focus_list();
+
+        if self.focus_list.is_empty() {
+            return false;
+        }
+
+        let prev_id = match self.focused_node {
+            None => self.focus_list.last().copied(),
+            Some(current) => {
+                let current_idx = self.focus_list.iter().position(|&id| id == current);
+                match current_idx {
+                    Some(idx) => {
+                        let prev_idx = if idx == 0 {
+                            self.focus_list.len() - 1
+                        } else {
+                            idx - 1
+                        };
+                        Some(self.focus_list[prev_idx])
+                    }
+                    None => self.focus_list.last().copied(),
+                }
+            }
+        };
+
+        self.set_focus(prev_id)
+    }
+
+    /// Dispatches a key down event to the currently focused element.
+    /// Returns true if the event was handled.
+    pub fn dispatch_keydown(&self, event: &KeyEvent) -> bool {
+        if let Some(node_id) = self.focused_node {
+            if let Some(node) = self.nodes.get(&node_id) {
+                if let Some(props) = &node.props {
+                    if let Some(callback) = &props.on_keydown {
+                        callback.call(event);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Dispatches a key up event to the currently focused element.
+    /// Returns true if the event was handled.
+    pub fn dispatch_keyup(&self, event: &KeyEvent) -> bool {
+        if let Some(node_id) = self.focused_node {
+            if let Some(node) = self.nodes.get(&node_id) {
+                if let Some(props) = &node.props {
+                    if let Some(callback) = &props.on_keyup {
+                        callback.call(event);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Marks the focus list as needing to be rebuilt.
+    /// Called when nodes are added, removed, or their tab_index changes.
+    fn mark_focus_list_dirty(&mut self) {
+        self.focus_list_dirty = true;
+    }
+
+    /// Updates text settings for all text nodes from their parent's current styles.
+    /// Called at the start of compute_layout to ensure text settings reflect current styles.
+    fn update_text_settings(&mut self) {
+        // Collect text node IDs and their parent IDs
+        let text_nodes: Vec<(usize, Option<usize>)> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.text_layout.is_some())
+            .map(|(&id, node)| (id, node.parent))
+            .collect();
+
+        // Update text settings for each text node from parent's style
+        for (node_id, parent_id) in text_nodes {
+            let text_settings = parent_id
+                .and_then(|pid| self.nodes.get(&pid))
+                .and_then(|parent| parent.props.as_ref())
+                .map(|props| TextLayoutSettings {
+                    white_space: props.style.white_space,
+                    overflow_wrap: props.style.overflow_wrap,
+                    text_align: props.style.text_align,
+                })
+                .unwrap_or_default();
+
+            if let Some(node) = self.nodes.get_mut(&node_id) {
+                node.text_settings = text_settings;
+            }
+        }
+    }
+
+    /// Populates all NodeRefs with their layout information after layout computation.
+    fn populate_node_refs(&self) {
+        for (&node_id, node) in &self.nodes {
+            // Only process nodes with a node_ref in their props
+            let node_ref = match node.props.as_ref().and_then(|p| p.node_ref.as_ref()) {
+                Some(r) => r,
+                None => continue,
+            };
+
+            // Get the cached layout for this node
+            let layout_rect = match self.layout_cache.get(&node_id) {
+                Some(l) => l,
+                None => continue,
+            };
+
+            // Build text layout info if this node has text content
+            // We look for text layout in the first child that's a text node
+            let text_layout_info = self.build_text_layout_info_for_node(node_id);
+
+            // Create and set the LayoutInfo
+            let layout_info = LayoutInfo {
+                x: layout_rect.x,
+                y: layout_rect.y,
+                width: layout_rect.width,
+                height: layout_rect.height,
+                text_layout: text_layout_info,
+            };
+
+            node_ref.set_layout_info(layout_info);
+        }
+    }
+
+    /// Builds TextLayoutInfo for a node by looking at its text descendants.
+    /// Searches recursively through children to find the first text node.
+    fn build_text_layout_info_for_node(&self, node_id: usize) -> Option<TextLayoutInfo> {
+        self.find_text_layout_recursive(node_id)
+    }
+
+    /// Recursively searches for a text layout in a node or its descendants.
+    fn find_text_layout_recursive(&self, node_id: usize) -> Option<TextLayoutInfo> {
+        let node = self.nodes.get(&node_id)?;
+
+        // If this node has text_layout directly, use it
+        if let Some(ref text_layout) = node.text_layout {
+            return Some(self.text_layout_to_info(text_layout));
+        }
+
+        // Otherwise, search recursively through children
+        for &child_id in &node.children {
+            if let Some(info) = self.find_text_layout_recursive(child_id) {
+                return Some(info);
+            }
+        }
+
+        None
+    }
+
+    /// Converts a TextLayout to TextLayoutInfo.
+    /// Uses the TextLayout's character_index_for_row to get correct offsets
+    /// that account for newlines and other characters.
+    fn text_layout_to_info(&self, text_layout: &TextLayout) -> TextLayoutInfo {
+        let row_count = text_layout.row_count();
+        let mut lines = Vec::with_capacity(row_count);
+
+        for row in 0..row_count {
+            let text = text_layout.line(row);
+            // Use character_index_for_row to get the correct starting offset
+            // This properly accounts for newlines between lines
+            let start_offset = text_layout.character_index_for_row(row);
+            let char_count = text.chars().count();
+
+            lines.push(TextLineInfo {
+                text,
+                start_offset,
+                end_offset: start_offset + char_count,
+            });
+        }
+
+        TextLayoutInfo {
+            lines,
+            column_count: text_layout.column_count(),
+            row_count,
+        }
+    }
+
     fn alloc_id(&mut self) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -831,6 +1208,16 @@ impl Renderer for TerminalRenderer {
         let taffy_style = style_to_taffy(&props.style);
         let taffy_id = self.taffy.new_leaf_with_context(taffy_style, id).unwrap();
 
+        // Mark focus list dirty if this node is focusable
+        if props.tab_index.is_some() {
+            self.mark_focus_list_dirty();
+        }
+
+        // Set node_ref's node_id if present
+        if let Some(ref node_ref) = props.node_ref {
+            node_ref.set_node_id(id);
+        }
+
         self.nodes.insert(
             id,
             TerminalNode {
@@ -842,6 +1229,7 @@ impl Renderer for TerminalRenderer {
                 children: Vec::new(),
                 parent: None,
                 scroll_offset: (0.0, 0.0),
+                cursor_offset: props.cursor_offset,
             },
         );
 
@@ -850,10 +1238,28 @@ impl Renderer for TerminalRenderer {
     }
 
     fn update_div(&mut self, node_id: usize, props: &DivProps) {
+        // Check if tab_index changed (focusability changed) before mutable borrow
+        let tab_index_changed = self
+            .nodes
+            .get(&node_id)
+            .and_then(|n| n.props.as_ref())
+            .map(|old_props| old_props.tab_index != props.tab_index)
+            .unwrap_or(false);
+
+        if tab_index_changed {
+            self.mark_focus_list_dirty();
+        }
+
+        // Update node_ref's node_id if present
+        if let Some(ref node_ref) = props.node_ref {
+            node_ref.set_node_id(node_id);
+        }
+
         if let Some(node) = self.nodes.get_mut(&node_id) {
             let taffy_style = style_to_taffy(&props.style);
             self.taffy.set_style(node.taffy_id, taffy_style).unwrap();
             node.props = Some(props.clone());
+            node.cursor_offset = props.cursor_offset;
             self.layout_dirty = true;
         }
     }
@@ -883,6 +1289,7 @@ impl Renderer for TerminalRenderer {
                 children: Vec::new(),
                 parent: None,
                 scroll_offset: (0.0, 0.0),
+                cursor_offset: None,
             },
         );
 
@@ -903,26 +1310,16 @@ impl Renderer for TerminalRenderer {
                 node.text_layout = Some(text_layout);
             }
 
+            // Mark the Taffy node as dirty to force remeasurement
+            let _ = self.taffy.mark_dirty(node.taffy_id);
+
             self.layout_dirty = true;
         }
     }
 
     fn append_child(&mut self, parent_id: usize, child_id: usize) {
-        // Get the Taffy IDs and inherit text settings from parent
         let parent_taffy_id = self.nodes.get(&parent_id).map(|n| n.taffy_id);
         let child_taffy_id = self.nodes.get(&child_id).map(|n| n.taffy_id);
-
-        // Inherit text settings from parent's style
-        let text_settings = self
-            .nodes
-            .get(&parent_id)
-            .and_then(|p| p.props.as_ref())
-            .map(|props| TextLayoutSettings {
-                white_space: props.style.white_space,
-                overflow_wrap: props.style.overflow_wrap,
-                text_align: props.style.text_align,
-            })
-            .unwrap_or_default();
 
         if let (Some(parent_taffy_id), Some(child_taffy_id)) = (parent_taffy_id, child_taffy_id) {
             // Check if child is already in Taffy's children list
@@ -942,8 +1339,6 @@ impl Renderer for TerminalRenderer {
             }
             if let Some(child) = self.nodes.get_mut(&child_id) {
                 child.parent = Some(parent_id);
-                // Apply inherited text settings
-                child.text_settings = text_settings;
             }
 
             self.layout_dirty = true;
@@ -999,6 +1394,23 @@ impl Renderer for TerminalRenderer {
     fn remove_child(&mut self, parent_id: usize, child_id: usize) {
         let parent_taffy_id = self.nodes.get(&parent_id).map(|n| n.taffy_id);
         let child_taffy_id = self.nodes.get(&child_id).map(|n| n.taffy_id);
+
+        // Check if this child (or any descendant) was focused and needs cleanup
+        let child_is_focusable = self
+            .nodes
+            .get(&child_id)
+            .and_then(|n| n.props.as_ref())
+            .and_then(|p| p.tab_index)
+            .is_some();
+
+        if child_is_focusable {
+            self.mark_focus_list_dirty();
+
+            // If this node was focused, clear focus
+            if self.focused_node == Some(child_id) {
+                self.focused_node = None;
+            }
+        }
 
         if let (Some(parent_taffy_id), Some(child_taffy_id)) = (parent_taffy_id, child_taffy_id) {
             // Remove from Taffy
@@ -1070,6 +1482,48 @@ impl EventLoop {
         }
     }
 
+    /// Performs a complete render cycle including layout effects.
+    ///
+    /// This loops until the render is stable:
+    /// 1. Render components (registers layout effects)
+    /// 2. Compute layout
+    /// 3. Run layout effects (may update state)
+    /// 4. If state was updated, go back to step 1
+    /// 5. Once stable, render to buffer
+    ///
+    /// Returns after rendering to the buffer. Caller should flush the buffer.
+    fn render_with_layout_effects(
+        &mut self,
+        app: &mut App,
+        renderer: &mut TerminalRenderer,
+        root: &VNode,
+    ) {
+        const MAX_ITERATIONS: usize = 10; // Prevent infinite loops
+
+        for _ in 0..MAX_ITERATIONS {
+            // Render or update
+            if app.has_pending_updates() {
+                app.update(renderer);
+            } else {
+                app.render(renderer, root.clone());
+            }
+
+            // Compute layout and populate NodeRefs
+            renderer.compute_layout();
+
+            // Run layout effects - they may update state
+            run_pending_layout_effects();
+
+            // If no updates pending, we're stable
+            if !app.has_pending_updates() {
+                break;
+            }
+        }
+
+        // Final render to buffer
+        self.render_to_buffer(renderer);
+    }
+
     /// Runs the async event loop with the given app and root component.
     ///
     /// This will:
@@ -1111,9 +1565,7 @@ impl EventLoop {
 
         // Initial render - force full redraw by clearing the screen first
         execute!(stdout, terminal::Clear(ClearType::All))?;
-        app.render(renderer, root.clone());
-        renderer.compute_layout();
-        self.render_to_buffer(renderer);
+        self.render_with_layout_effects(app, renderer, &root);
         self.flush_buffer(&mut stdout)?;
 
         // Create async event stream for terminal events
@@ -1126,16 +1578,14 @@ impl EventLoop {
                 maybe_event = event_stream.next() => {
                     if let Some(Ok(event)) = maybe_event {
                         let input_event = InputEvent::from(event);
-                        self.handle_event(&input_event, app, renderer, &mut stdout)?;
+                        self.handle_event(&input_event, app, renderer, &root, &mut stdout)?;
                     }
                 }
                 // Wait for state update notifications
                 _ = app.update_receiver().recv() => {
                     // State was updated from an effect, process the update
                     if app.has_pending_updates() {
-                        app.update(renderer);
-                        renderer.compute_layout();
-                        self.render_to_buffer(renderer);
+                        self.render_with_layout_effects(app, renderer, &root);
                         self.flush_buffer(&mut stdout)?;
                     }
                 }
@@ -1162,60 +1612,74 @@ impl EventLoop {
         input_event: &InputEvent,
         app: &mut App,
         renderer: &mut TerminalRenderer,
+        root: &VNode,
         stdout: &mut io::Stdout,
     ) -> io::Result<()> {
         match input_event {
             InputEvent::Key(key) => {
-                // Quit on Ctrl+C or Escape
+                // Handle Tab key for focus cycling
+                if key.code == crossterm::event::KeyCode::Tab {
+                    if key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT) {
+                        renderer.focus_prev();
+                    } else {
+                        renderer.focus_next();
+                    }
+                    return Ok(());
+                }
+
+                // Quit on Ctrl+C or Escape (only if not handled by focused element)
                 if key.code == crossterm::event::KeyCode::Esc
                     || (key.code == crossterm::event::KeyCode::Char('c')
                         && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL))
                 {
                     self.running = false;
+                    return Ok(());
                 }
+
+                // Dispatch key event to focused element
+                let simili_key_event = KeyEvent::new(key.code, key.modifiers);
+                renderer.dispatch_keydown(&simili_key_event);
             }
             InputEvent::Mouse(mouse) => {
-                let x = mouse.position.column as f32;
-                let y = mouse.position.row as f32;
+                let x = mouse.position.column;
+                let y = mouse.position.row;
 
                 match mouse.kind {
-                    MouseEventKind::Down(_) => {
-                        // Perform hit testing and dispatch click
-                        renderer.dispatch_click(x, y);
+                    MouseEventKind::Down(button) => {
+                        // Create mouse event and dispatch click
+                        let event = MouseEvent::new(x, y, button, mouse.modifiers);
+                        renderer.dispatch_click(&event);
                     }
                     MouseEventKind::Moved | MouseEventKind::Drag(_) => {
-                        // Update hover state and fire enter/leave events
-                        renderer.update_hover(x, y);
+                        // Create mouse event and update hover state
+                        let event = MouseEvent::new(x, y, MouseButton::Left, mouse.modifiers);
+                        renderer.update_hover(&event);
                     }
                     MouseEventKind::ScrollUp => {
                         // Scroll up (negative delta)
-                        if renderer.dispatch_scroll(x, y, 0.0, -3.0) {
-                            renderer.compute_layout();
-                            self.render_to_buffer(renderer);
+                        if renderer.dispatch_scroll(x as f32, y as f32, 0.0, -3.0) {
+                            self.render_with_layout_effects(app, renderer, root);
                             self.flush_buffer(stdout)?;
                         }
                     }
                     MouseEventKind::ScrollDown => {
                         // Scroll down (positive delta)
-                        if renderer.dispatch_scroll(x, y, 0.0, 3.0) {
-                            renderer.compute_layout();
-                            self.render_to_buffer(renderer);
+                        if renderer.dispatch_scroll(x as f32, y as f32, 0.0, 3.0) {
+                            self.render_with_layout_effects(app, renderer, root);
                             self.flush_buffer(stdout)?;
                         }
                     }
                     MouseEventKind::ScrollLeft => {
                         // Scroll left (negative delta)
-                        if renderer.dispatch_scroll(x, y, -3.0, 0.0) {
-                            renderer.compute_layout();
-                            self.render_to_buffer(renderer);
+                        if renderer.dispatch_scroll(x as f32, y as f32, -3.0, 0.0) {
+                            self.render_with_layout_effects(app, renderer, root);
                             self.flush_buffer(stdout)?;
                         }
                     }
                     MouseEventKind::ScrollRight => {
                         // Scroll right (positive delta)
-                        if renderer.dispatch_scroll(x, y, 3.0, 0.0) {
-                            renderer.compute_layout();
-                            self.render_to_buffer(renderer);
+                        if renderer.dispatch_scroll(x as f32, y as f32, 3.0, 0.0) {
+                            self.render_with_layout_effects(app, renderer, root);
                             self.flush_buffer(stdout)?;
                         }
                     }
@@ -1229,8 +1693,7 @@ impl EventLoop {
                 // Force full redraw on resize
                 execute!(stdout, terminal::Clear(ClearType::All))?;
                 // Recompute layout and render with new size
-                renderer.compute_layout();
-                self.render_to_buffer(renderer);
+                self.render_with_layout_effects(app, renderer, root);
                 self.flush_buffer(stdout)?;
             }
             InputEvent::Quit => {
@@ -1245,9 +1708,7 @@ impl EventLoop {
 
         // Process any pending state updates after handling the event
         if app.has_pending_updates() {
-            app.update(renderer);
-            renderer.compute_layout();
-            self.render_to_buffer(renderer);
+            self.render_with_layout_effects(app, renderer, root);
             self.flush_buffer(stdout)?;
         }
 

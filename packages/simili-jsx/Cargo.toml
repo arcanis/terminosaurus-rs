@@ -1,0 +1,10 @@
+[package]
+name = "simili-jsx"
+version.workspace = true
+edition.workspace = true
+description = "JSX-like macros for simili-react"
+license = "MIT"
+repository = "https://github.com/arcanis/terminosaurus-rs"
+
+[dependencies]
+simili-react = { path = "../simili-react" }

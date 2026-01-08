@@ -559,6 +559,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simili-jsx"
+version = "0.1.0"
+dependencies = [
+ "simili-react",
+]
+
+[[package]]
 name = "simili-react"
 version = "0.1.0"
 dependencies = [
@@ -640,7 +647,9 @@ dependencies = [
  "crossterm",
  "futures",
  "monospace-layout",
+ "simili-jsx",
  "simili-react",
+ "simili-redux",
  "taffy",
  "tokio",
 ]

@@ -3,7 +3,7 @@
 //! Run with: cargo run -p terminosaurus --example button_hover
 
 use simili_react::{
-    BorderStyle, Color, DivProps, Edges, JustifyContent, Length, Style, VChild, VNode, component, div, text, use_callback, use_state
+    BorderStyle, Callback, Color, DivProps, Edges, JustifyContent, Length, MouseEvent, Style, VChild, VNode, component, div, text, use_state
 };
 use terminosaurus::{EventLoop, EventLoopConfig, TerminalRenderer};
 
@@ -11,15 +11,15 @@ fn app(_props: &()) -> VNode {
     let is_hovered
         = use_state(|| false);
 
-    let on_enter = use_callback({
+    let on_enter = {
         let is_hovered = is_hovered.clone();
-        move || is_hovered.set(true)
-    }, ());
+        Callback::<MouseEvent>::new(move |_| is_hovered.set(true))
+    };
 
-    let on_leave = use_callback({
+    let on_leave = {
         let is_hovered = is_hovered.clone();
-        move || is_hovered.set(false)
-    }, ());
+        Callback::<MouseEvent>::new(move |_| is_hovered.set(false))
+    };
 
     // Colors change based on hover state
     let (border_color, label) = if is_hovered.get() {

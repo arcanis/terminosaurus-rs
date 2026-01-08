@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{Callback, DivProps, Renderer, Style};
+use crate::{Callback, DivProps, MouseEvent, Renderer, Style};
 
 /// Comparable version of DivProps for use in test assertions.
 /// Converts Option<Callback> to bool to allow equality comparison.
@@ -64,7 +64,7 @@ pub struct DivData {
 }
 
 impl DivData {
-    pub fn on_click(&self) -> Option<&Callback> {
+    pub fn on_click(&self) -> Option<&Callback<MouseEvent>> {
         self.props.on_click.as_ref()
     }
 }

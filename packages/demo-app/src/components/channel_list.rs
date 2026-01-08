@@ -1,8 +1,8 @@
 //! Channel list sidebar component.
 
 use simili_react::{
-    AlignSelf, BorderStyle, Color, DivProps, FlexDirection, Length, Style, VChild, VNode,
-    component, div, text, use_callback, use_state,
+    AlignSelf, BorderStyle, Callback, Color, DivProps, FlexDirection, Length, MouseEvent, Style,
+    VChild, VNode, component, div, text, use_state,
 };
 use simili_redux::{use_dispatch, use_selector};
 
@@ -81,29 +81,26 @@ fn channel_item(props: &ChannelItemProps) -> VNode {
     let hovered = use_state(|| false);
 
     let index = props.index;
-    let on_click = use_callback(
-        {
-            let dispatch = dispatch.clone();
-            move || dispatch(Action::SelectChannel(index))
-        },
-        (),
-    );
+    let on_click = {
+        let dispatch = dispatch.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            dispatch(Action::SelectChannel(index))
+        })
+    };
 
-    let on_enter = use_callback(
-        {
-            let hovered = hovered.clone();
-            move || hovered.set(true)
-        },
-        (),
-    );
+    let on_enter = {
+        let hovered = hovered.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            hovered.set(true)
+        })
+    };
 
-    let on_leave = use_callback(
-        {
-            let hovered = hovered.clone();
-            move || hovered.set(false)
-        },
-        (),
-    );
+    let on_leave = {
+        let hovered = hovered.clone();
+        Callback::<MouseEvent>::new(move |_: &MouseEvent| {
+            hovered.set(false)
+        })
+    };
 
     let bg_color = if props.is_selected {
         Some(Color::hex(0x0f3460))

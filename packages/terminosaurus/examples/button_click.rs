@@ -2,9 +2,8 @@
 //!
 //! Run with: cargo run -p terminosaurus --example button_click
 
-use simili_react::{
-    BorderStyle, Color, DivProps, Edges, JustifyContent, Length, Style, VChild, VNode, component, div, text, use_callback, use_state
-};
+use simili_jsx::{div, t};
+use simili_react::{AlignItems, BorderStyle, Callback, Display, JustifyContent, MouseEvent, VNode, component, use_state};
 use terminosaurus::{EventLoop, EventLoopConfig, TerminalRenderer};
 
 const MESSAGES: &[&str] = &[
@@ -22,32 +21,21 @@ fn app(_props: &()) -> VNode {
     let click_count
         = use_state(|| 0usize);
 
-    let on_click = use_callback({
+    let on_click = {
         let click_count = click_count.clone();
-        move || click_count.update(|n| n + 1)
-    }, ());
+        Callback::<MouseEvent>::new(move |_| click_count.update(|n| n + 1))
+    };
 
     let message_index
         = click_count.get().min(MESSAGES.len() - 1);
     let message
         = MESSAGES[message_index];
 
-    div(
-        DivProps {
-            on_click: Some(on_click),
-            style: Style {
-                border: Some(BorderStyle::Rounded),
-                border_color: Some(Color::hex(0x2980B9)),
-                padding: Edges::horizontal(Length::Px(1.0)),
-                justify_content: JustifyContent::Center,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        vec![
-            VChild::new(text(message.to_string())),
-        ],
-    )
+    div!{display={Display::Flex} width={100%} align_items={AlignItems::Center} justify_content={JustifyContent::Center} {
+        div!{on_click={Some(on_click)} border={BorderStyle::Rounded} border_color={#0x2980B9} padding_left={1} padding_right={1} justify_content={JustifyContent::Center} {
+            t!{message.to_string()}
+        }}
+    }}
 }
 
 #[tokio::main]

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "packages/monospace-layout",
     "packages/simili-react",
+    "packages/simili-jsx",
     "packages/terminosaurus",
     "packages/simili-redux",
     "packages/demo-app",

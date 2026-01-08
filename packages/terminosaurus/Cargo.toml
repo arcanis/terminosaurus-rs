@@ -8,6 +8,7 @@ repository = "https://github.com/arcanis/terminosaurus-rs"
 
 [dependencies]
 simili-react = { path = "../simili-react" }
+simili-redux = { path = "../simili-redux" }
 monospace-layout = { path = "../monospace-layout" }
 crossterm = { workspace = true, features = ["event-stream"] }
 taffy = { workspace = true }
@@ -15,6 +16,7 @@ tokio = { version = "1", features = ["sync"] }
 futures = "0.3"
 
 [dev-dependencies]
+simili-jsx = { path = "../simili-jsx" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 chrono = "0.4"
 

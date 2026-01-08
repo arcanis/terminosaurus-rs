@@ -8,8 +8,13 @@ use pretty_assertions::assert_eq;
 use crate::test_renderer::{CmpDivProps, Op, TestRenderer};
 use crate::{
     component, div, empty, text, use_callback, use_context, use_effect, use_state, use_sync_state,
-    with_context, App, DivProps, State, SyncState, VChild,
+    with_context, App, DivProps, KeyModifiers, MouseButton, MouseEvent, State, SyncState, VChild,
 };
+
+/// Helper to create a dummy MouseEvent for testing callbacks.
+fn dummy_mouse_event() -> MouseEvent {
+    MouseEvent::new(0, 0, MouseButton::Left, KeyModifiers::NONE)
+}
 
 #[test]
 fn test_simple_text() {
@@ -232,7 +237,7 @@ fn test_callback_on_click() {
         let on_click = use_callback(
             {
                 let count = count.clone();
-                move || {
+                move |_: &MouseEvent| {
                     CLICK_COUNT.with(|c| *c.borrow_mut() += 1);
                     count.update(|n| n + 1);
                 }
@@ -259,7 +264,7 @@ fn test_callback_on_click() {
 
     // Simulate click by finding the div and calling its on_click handler
     let div_data = renderer.div_by_id("my-button").expect("div should exist");
-    div_data.on_click().expect("on_click should be set").call();
+    div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     // Verify click was registered
     CLICK_COUNT.with(|c| assert_eq!(*c.borrow(), 1));
@@ -289,7 +294,7 @@ fn test_callback_on_click() {
 
     // Click again
     let div_data = renderer.div_by_id("my-button").expect("div should exist");
-    div_data.on_click().expect("on_click should be set").call();
+    div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     CLICK_COUNT.with(|c| assert_eq!(*c.borrow(), 2));
 
@@ -332,7 +337,7 @@ fn test_callback_with_omitted_dependencies() {
         // It captures candidate_value with snapshot=0 on first render.
         let increase = use_callback({
             let candidate_value = candidate_value.clone();
-            move || candidate_value.update(|n| n + 1)
+            move |_: &MouseEvent| candidate_value.update(|n| n + 1)
         }, ());
 
         // This callback also has empty deps.
@@ -342,7 +347,7 @@ fn test_callback_with_omitted_dependencies() {
             let candidate_value = candidate_value.clone();
             let committed_value = committed_value.clone();
 
-            move || committed_value.set(candidate_value.get())
+            move |_: &MouseEvent| committed_value.set(candidate_value.get())
         }, ());
 
         div (
@@ -423,7 +428,7 @@ fn test_callback_with_omitted_dependencies() {
     // Click increase - this uses the stale callback which has snapshot=0,
     // so it does update(|0| 1), setting the state to 1.
     let div_data = renderer.div_by_id("increase-btn").expect("div should exist");
-    div_data.on_click().expect("on_click should be set").call();
+    div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     // Re-render
     app.render(&mut renderer, component((), my_component));
@@ -442,7 +447,7 @@ fn test_callback_with_omitted_dependencies() {
     // It was created on the first render when candidate_value.snapshot was 0.
     // So candidate_value.get() returns 0, and we commit 0, not 1.
     let commit_div_data = renderer.div_by_id("commit-btn").expect("div should exist");
-    commit_div_data.on_click().expect("on_click should be set").call();
+    commit_div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     // Re-render after clicking commit
     // The callback saw candidate_value.get() = 0 (stale snapshot), not 1!
@@ -464,14 +469,14 @@ fn test_callback_with_dependencies() {
 
         let increase = use_callback({
             let candidate_value = candidate_value.clone();
-            move || candidate_value.update(|n| n + 1)
+            move |_: &MouseEvent| candidate_value.update(|n| n + 1)
         }, ());
 
         let commit = use_callback({
             let candidate_value = candidate_value.clone();
             let committed_value = committed_value.clone();
 
-            move || committed_value.set(candidate_value.get())
+            move |_: &MouseEvent| committed_value.set(candidate_value.get())
         }, [candidate_value.get()]);
 
         div (
@@ -494,7 +499,7 @@ fn test_callback_with_dependencies() {
     }
 
     app.render(&mut renderer, component((), my_component));
-    
+
     assert_eq!(renderer.take(), vec![
         Op::CreateDiv {
             id: 1,
@@ -550,7 +555,7 @@ fn test_callback_with_dependencies() {
     ]);
 
     let div_data = renderer.div_by_id("increase-btn").expect("div should exist");
-    div_data.on_click().expect("on_click should be set").call();
+    div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     // Re-render - commit callback is recreated because its dep (candidate_value) changed
     app.render(&mut renderer, component((), my_component));
@@ -579,7 +584,7 @@ fn test_callback_with_dependencies() {
     );
 
     let commit_div_data = renderer.div_by_id("commit-btn").expect("div should exist");
-    commit_div_data.on_click().expect("on_click should be set").call();
+    commit_div_data.on_click().expect("on_click should be set").call(&dummy_mouse_event());
 
     // Re-render after clicking commit
     app.render(&mut renderer, component((), my_component));
